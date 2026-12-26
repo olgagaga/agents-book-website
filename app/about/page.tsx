@@ -49,10 +49,10 @@ export default function About() {
         <p>
           Her hands-on work with agents includes contributing to nanobot — a
           lightweight personal AI agent that serves as a reference codebase in
-          this book. She currently works at Dwellwell Analytics Inc. as a Data
-          Science Engineering Intern, merging AI, hardware, and software to
-          transform ordinary houses into data-driven, self-diagnosing
-          environments. She writes about her experience as an early-career CS
+          this book. Previously, she was a Data Science Engineering Intern
+          at Dwellwell Analytics Inc., where she worked on both the embedded
+          and the AI sides of a product that helps houses diagnose their own
+          problems. She writes about her experience as an early-career CS
           professional on her Medium blog,{" "}
           <a
             href="https://medium.com/@okuzmich2005"
@@ -62,8 +62,9 @@ export default function About() {
             @okuzmich2005
           </a>
           . Her previous research spans clinical predictive modeling and
-          computer vision, with work appearing in venues including{" "}
-          <em>Open Forum Infectious Diseases</em> and <em>NeurIPS</em>.
+          computer vision. She is the first author of an abstract published in{" "}
+          <em>Open Forum Infectious Diseases</em> and was acknowledged in a
+          NeurIPS 2024 paper, <em>ImageNet3D</em>.
           She is a RISE Global Winner — a Schmidt Futures and Rhodes Trust
           program that selected roughly 100 people from some 80,000 applicants —
           and her early work has been covered by IEEE Entrepreneurship.

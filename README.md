@@ -14,7 +14,7 @@ npm run dev    # http://localhost:3000
 ## How content works
 
 The chapters live in `../book` (the book project's source of truth).
-`npm run sync` copies the eight published chapters into `content/`, driven by the
+`npm run sync` copies the ten published chapters into `content/`, driven by the
 manifest in [`lib/chapters.ts`](lib/chapters.ts). The copied files in `content/`
 are committed so the site builds standalone on Vercel.
 

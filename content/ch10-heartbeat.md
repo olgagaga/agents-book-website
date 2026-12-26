@@ -1,6 +1,6 @@
 # Chapter 10: Heartbeat & Long-Running Tasks
 
-Chapter 9 handled explicitely handled exists in the loop. Still, the loop assumes that no time passes between iterations. 
+Chapter 9 gave the loop an explicit exit for every way a turn can end. Still, the loop assumes that no time passes between iterations.
 
 Here, the single main thread from every previous chapter splits into three by the end of this chapter: one thread stays in charge of the model and the conversation, and two more run underneath it, each with a narrow job:
 
@@ -63,7 +63,7 @@ chat — Ctrl-D or empty line to exit
 
 you: wait thirty seconds and then say hello.
 
-assistant: I'll wait thirty seconds for you.
+assistant:
            [ ~30s of silence — sleep_for is running ]
            Hello.
 
@@ -97,7 +97,7 @@ The rest of this section builds toward that right-hand shape.
 
 ## Run tools off the main thread
 
-Python's standard library ships a thread pool, `concurrent.futures.ThreadPoolExecutor`, which is the simplest off-the-shelf fix for a blocking tool. Each tool call is submitted as a job, returning a `Future` handle, and the executor runs the job on a worker thread. The main thread is now free to do other work — like poll for external events — while the future is pending. When the worker finishes, `future.result()` returns the same string the tool would have produced on the main thread.
+Python's standard library ships a thread pool, `concurrent.futures.ThreadPoolExecutor`, which is the simplest off-the-shelf fix for a blocking tool [1]. Each tool call is submitted as a job, returning a `Future` handle, and the executor runs the job on a worker thread. The main thread is now free to do other work — like poll for external events — while the future is pending. When the worker finishes, `future.result()` returns the same string the tool would have produced on the main thread.
 
 Declare the pool once at module scope in `agent/loop.py`, alongside the existing constants:
 
@@ -142,7 +142,7 @@ def _run_tool(tc) -> str:
         return f"Error: {type(exc).__name__}: {exc}"
 ```
 
-The loop is therefore changes from sequential to submit all, wait for all, collect in order. 
+The loop therefore changes from running calls one by one to three steps: submit all, wait for all, collect in order.
 
 The full rewritten body has the shape below. The wait helper, `_wait_for_tools`, is the loop's heartbeat: it blocks until every submitted future is done, but while it blocks it ticks, draining whatever external events have piled up since the last tick. With no events to drain it would just be a `concurrent.futures.wait(...)` call. 
 
@@ -191,9 +191,9 @@ The next three sections build the source of events the heartbeat pulls from, and
 
 ## A queue for the user's voice
 
-During a long tool run, a user can type some message to correct the agent's behaviour, direct it in a new way, or ask for an update. Curerntly, user can do this only between the turns.
+During a long tool run, a user can type some message to correct the agent's behaviour, direct it in a new way, or ask for an update. Currently, this is possible only between turns.
 
-The following fixes that. Instead of reading stdin from the main thread, a small reader thread runs for the lifetime of the process, consumes every line, and pushes it onto a queue. The main thread then reads from the queue when it wants a prompt.
+The following fixes that. Instead of reading stdin from the main thread, a small reader thread runs for the lifetime of the process, consumes every line, and pushes it onto a queue [2][3]. The main thread then reads from the queue when it wants a prompt.
 
 The reader and queue live alongside the loop, near the top of `agent/main.py`:
 
@@ -240,13 +240,14 @@ def _drain_user_lines() -> list[str]:
         except queue.Empty:
             break
         if item is None:
-            continue
+            _stdin_q.put(None)
+            break
         if item.strip():
             lines.append(item.strip())
     return lines
 ```
 
-The `get_nowait` raises `queue.Empty` rather than blocking, which is what makes the heartbeat fast. The `None` sentinel is ignored mid-turn: end-of-stdin during a turn is information best dealt with when the turn returns, not while the loop is racing to stay responsive.
+The `get_nowait` raises `queue.Empty` rather than blocking, which is what makes the heartbeat fast. The `None` sentinel needs care. It is written only once, and it means that the session should end after the current turn. If the drain swallowed it, `_next_user_line` would later wait for a line that can never arrive, so the drain puts it back on the queue and stops.
 
 This is the other half of the thread split from the start of the chapter — the reader thread only ever writes to the queue, and the main thread is the only reader, through one of two entry points depending on whether it wants to block:
 
@@ -268,7 +269,7 @@ flowchart TB
 
 ## Wiring `chat()` to the queue
 
-The `chat()` rewrite is small. The only changes are starting the reader thread on entry and reading lines through `_next_user_line` instead of `input`:
+The `chat()` rewrite is small. The only changes are starting the reader thread on entry and reading lines through `_next_user_line` instead of `input`. Ctrl-C at the prompt still ends the session, as it did in earlier chapters; end of input now arrives as `None` instead of an `EOFError`, so both cases share one exit:
 
 ```python
 def chat(provider: Provider | None = None) -> None:
@@ -282,20 +283,21 @@ def chat(provider: Provider | None = None) -> None:
     messages: list[dict] = []
     print("chat — Ctrl-D or empty line to exit\n")
     while True:
-        line = _next_user_line("you: ")                     # <-- replaces input()
-        if line is None:                                    # EOF: stdin closed
+        try:
+            line = _next_user_line("you: ")                 # <-- replaces input()
+        except KeyboardInterrupt:                           # Ctrl-C at the prompt
+            line = None
+        if line is None:                                    # Ctrl-C or end of input
             print()
             break
         user_input = line.strip()
         if not user_input:
             break
 
-        # the agent_step dispatch and the except block from Chapter 9
-        # stay as they are — we will come back to one line of this
-        # in the next section to wire injections in
+        # --- agent_step dispatch and except block from Chapter 9 ---
 ```
 
-`queue.Queue.get()` on the main thread is not interruptible by `KeyboardInterrupt` on every platform — it blocks inside a C-level lock. The Chapter 9 outer `except KeyboardInterrupt` around `input()` therefore stops working as written; pressing Ctrl-C at an idle prompt may not do anything until a line arrives. The cleanest way to keep Ctrl-C-at-prompt working is to use a short timeout and retry, treating the loop as polled:
+`queue.Queue.get()` on the main thread is not interruptible by `KeyboardInterrupt` on every platform — it blocks inside a C-level lock. The `except KeyboardInterrupt` around the prompt may therefore never fire; pressing Ctrl-C at an idle prompt may not do anything until a line arrives. The cleanest way to keep Ctrl-C-at-prompt working is to use a short timeout and retry, treating the loop as polled:
 
 ```python
 def _next_user_line(prompt: str) -> str | None:
@@ -307,7 +309,7 @@ def _next_user_line(prompt: str) -> str | None:
             continue
 ```
 
-Now the `get(timeout=0.5)` releases the GIL every half-second and the main thread becomes interruptible by Ctrl-C. The user sees the same behaviour as before with a half-second responsiveness budget.
+Now `get(timeout=0.5)` returns control to Python every half-second, so the main thread can notice Ctrl-C. The user sees the same behaviour as before with a half-second responsiveness budget.
 
 ## Draining mid-turn
 
@@ -343,7 +345,7 @@ def _wait_for_tools(
     return pending
 ```
 
-`_heartbeat` is the thin layer, wrapping each luser line in `{"role": "user", "content": "[mid-turn user note] ..."}`. Defaulting `get_injections` to `None` keeps the loop callable without an input source, which is convenient for tests and scripted runs.
+`_heartbeat` is the thin layer, wrapping each user line in `{"role": "user", "content": "[mid-turn user note] ..."}`. Defaulting `get_injections` to `None` keeps the loop callable without an input source, which is convenient for tests and scripted runs.
 
 `agent_step` grows one new parameter — the same callback, threaded through — and one new call to `_heartbeat` at the top of each iteration:
 
@@ -396,7 +398,7 @@ chat — Ctrl-D or empty line to exit
 
 you: sleep for thirty seconds and then say "hello"
 
-assistant: I'll sleep for 30 seconds now.
+assistant:
 ```
 
 The model issues a `sleep_for(30)` tool call. The tool starts running on the pool. The main thread enters `_wait_for_tools`. While the tool runs, type a line at the (now-blank) terminal — without a prompt, just press keys — and hit return:
@@ -405,7 +407,7 @@ The model issues a `sleep_for(30)` tool call. The tool starts running on the poo
 actually skip the sleep, just say hi quickly
 ```
 
-Nothing visible happens for a second or two. When the tool finishes, the loop appends its observation and the queued injection, then enters the next iteration. The model sees:
+Nothing visible happens until the thirty seconds are over. When the tool finishes, the loop appends its observation and the queued injection, then enters the next iteration. The model sees:
 
 ```
 [user]  sleep for thirty seconds and then say "hello"
@@ -417,10 +419,10 @@ Nothing visible happens for a second or two. When the tool finishes, the loop ap
 And the next reply:
 
 ```
-assistant: Hi! (I already finished the sleep, but noted — I'll skip it next time you ask for a wait.)
+Hi. The 30-second sleep had already finished by the time your message came through.
 ```
 
-The model handled the conflict correctly. The sleep was already done by the time the note arrived, so there was nothing to skip, but the note still informed the reply ("noted — I'll skip it next time"). 
+The model handled the conflict correctly. The sleep was already done by the time the note arrived, so there was nothing to skip, but the note still changed the reply: the model says "Hi" as it was asked to, and explains why the wait happened anyway.
 
 ## The virtual tool-call pattern
 
@@ -444,7 +446,7 @@ The closer cousin of the chapter's `_heartbeat` lives in [`nanobot/nanobot/agent
 
 **The cycle cap.** [`_MAX_INJECTION_CYCLES`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/agent/runner.py#L42) (constant near the top of the same file) is the production version of `MAX_ITERATIONS` for injections specifically. Without a cap, an adversarial or unlucky injection callback that produces a new message every time the loop drains would keep the loop alive forever — the model finishes, the heartbeat injects, the model finishes again, the heartbeat injects again, on and on. Capping the cycle count is the same defensive instinct as capping iterations in Chapter 6: any loop whose termination depends on an external producer pausing needs a fuse.
 
-**Adjacent-user merging.** [`_append_injected_messages`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/agent/runner.py#L121) merges a new user injection into the most recent message if that message is *also* a user message, rather than appending it as a separate entry. The reason is structural: Anthropic and OpenAI's APIs both reject conversations with two consecutive user messages without an assistant message between them. The chapter's toy works because the heartbeat fires *after* assistant turns (between iterations and after tool batches), so the message before an injection is always an assistant or tool message. The production loop has more injection sites and has to be defensive.
+**Adjacent-user merging.** [`_append_injected_messages`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/agent/runner.py#L121) merges a new user injection into the most recent message if that message is *also* a user message, rather than appending it as a separate entry. Anthropic's API combines consecutive user messages on its own, as Chapter 2 noted, but nanobot talks to many OpenAI-compatible servers, and some of them reject a request in which two neighbouring messages share a role. The chapter's loop can produce such a pair whenever several notes arrive together, or when a note is typed right after the prompt, before the first model call. That is fine for the providers used in this book and worth fixing before pointing the agent at a stricter server.
 
 **The callback shape.** [`_drain_injections`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/agent/runner.py#L186) calls an async callback supplied by the agent's spec. The callback returns whatever new messages exist; it is the producer's responsibility to expose them. This decoupling is the same boundary the chapter's `_heartbeat(get_injections)` uses, just async and slightly more elaborate (the production version invokes the callback with or without a `limit` keyword depending on its signature, which is how nanobot lets producers opt into back-pressure). The decoupling is what lets the same loop code pull injections from a websocket, a polling cron job, or an in-process queue — the heartbeat does not know where injections come from, only how to ask for them. Adding a second event source to the loop (a notification daemon, a scheduled cron tick) is now a one-line change in `chat()`: compose two drain functions into a single callback.
 
@@ -460,7 +462,7 @@ The closer cousin of the chapter's `_heartbeat` lives in [`nanobot/nanobot/agent
 
 5. **Stretch: rewrite the loop in `asyncio`.** Replace `ThreadPoolExecutor` with `asyncio.to_thread`, the stdin reader with a `loop.add_reader` on `sys.stdin`, and the queue with an `asyncio.Queue`. Run the same sleep-then-inject demo. Note where the threading version was clearer and where the async version was clearer. (Hint: the async version handles cancellation more cleanly because `Task.cancel()` actually works mid-execution.)
 
-6. **Stretch: read the injection production code.** The chapter's `get_injections` callback matches the *shape* of nanobot's `injection_callback`, but the production version layers three details on top that the toy skips. Read [`_try_drain_injections`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/agent/runner.py#L142), [`_drain_injections`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/agent/runner.py#L186), and [`_append_injected_messages`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/agent/runner.py#L121) in [`nanobot/nanobot/agent/runner.py`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/agent/runner.py). Pay attention to (a) how the callback is invoked with or without a `limit` keyword via signature inspection, (b) why merging adjacent user messages is necessary (the role-alternation invariant), and (c) what [`_MAX_INJECTION_CYCLES`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/agent/runner.py#L42) defends against. Write a paragraph on which of those three details are worth adopting in an agent now, and which can be deferred until needed.
+6. **Stretch: read the injection production code.** The chapter's `get_injections` callback matches the *shape* of nanobot's `injection_callback`, but the production version layers three details on top that the toy skips. Read [`_try_drain_injections`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/agent/runner.py#L142), [`_drain_injections`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/agent/runner.py#L186), and [`_append_injected_messages`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/agent/runner.py#L121) in [`nanobot/nanobot/agent/runner.py`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/agent/runner.py). Pay attention to (a) how the callback is invoked with or without a `limit` keyword via signature inspection, (b) why merging adjacent user messages is necessary (some OpenAI-compatible servers insist on alternating roles), and (c) what [`_MAX_INJECTION_CYCLES`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/agent/runner.py#L42) defends against. Write a paragraph on which of those three details are worth adopting in an agent now, and which can be deferred until needed.
 
 ## References
 

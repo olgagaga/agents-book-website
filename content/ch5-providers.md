@@ -6,7 +6,7 @@ By the end of this chapter, the `llm()` function is gone, replaced by a `Provide
 
 ## Why abstract at all
 
-Frontier models trade leadership month-to-month, but the price gap between the top of the catalog and the small-model tier stays roughly an order of magnitude. As of 2026, Claude Opus 4.7 charges $15 per million input tokens and $75 per million output tokens [1]; Claude Haiku 4.5 sits at $1 / $5; OpenAI's `gpt-5-mini` is in the same neighborhood as Haiku; Gemini 2.5 Flash-Lite charges $0.10 / $0.40 [2]; a Llama 3 model running locally on a workstation GPU is effectively free per token (the cost is electricity and capital). Most agent turns include picking which tool to call, summarizing a tool result, and deciding to ask a clarifying question. They often do not need the most expensive model. Chapter 19 will explicitly route subagents to cheaper models with the help of the abstraction defined in this chapter.
+Frontier models trade leadership month-to-month, but the price gap between the top of the catalog and the small-model tier stays at an order of magnitude or more. At the end of 2026, Claude Opus 5.6 charges $4 per million input tokens and $20 per million output tokens [1]; Claude Haiku 5.5 starts at $0.10 / $0.50; OpenAI's `gpt-5.6-terra` falls between the two; Gemini 3.5 Flash-Lite charges $0.30 / $2.50 [2]; a Llama 3 model running locally on a workstation GPU is effectively free per token (the cost is electricity and capital). Most agent turns include picking which tool to call, summarizing a tool result, and deciding to ask a clarifying question. They often do not need the most expensive model. Chapter 19 will explicitly route subagents to cheaper models with the help of the abstraction defined in this chapter.
 
 At the same time, on the LMArena text leaderboard, the top three models sit within overlapping 95% confidence intervals. This is a statistical tie that rotates week to week [3]. Aggregate "intelligence" indices like Artificial Analysis's [4] tell the same story: Claude, Gemini, and GPT cluster within a few points across the suite. The real spreads show up on specific benchmarks. Claude, for instance, leads coding-style work on SWE-bench Verified by a meaningful margin [5], while at the small-model tier the deciding factor is often cost per token rather than capability, where Gemini's Flash-Lite pricing is among the lowest of the hosted options [2]. The benchmarks themselves move quickly: older ones saturate at the top and stop discriminating between frontier models, while harder, newer ones like GPQA Diamond take over as the yardstick [6]. An agent that can talk to all of them has more to draw on and can be re-pointed at the new leader the week the leaderboard shifts. Both Artificial Analysis [4] and the LMArena leaderboard [3] are reasonable places to track this in real time.
 
@@ -24,19 +24,19 @@ Before abstracting, it is worth seeing the differences concretely. Below is the 
 
 ```python
 client.messages.create(
-    model="claude-opus-4-6",
+    model="claude-opus-5-6",
     max_tokens=16000,
     system="You are concise.",        # separate parameter
     messages=[{"role": "user", "content": "Hi"}],
 )
-# response.content[0].text
+# text blocks inside response.content
 ```
 
 **OpenAI:**
 
 ```python
 client.chat.completions.create(
-    model="gpt-5",
+    model="gpt-5.6-terra",
     max_completion_tokens=16000,
     messages=[
         {"role": "system", "content": "You are concise."},  # first message
@@ -50,7 +50,7 @@ client.chat.completions.create(
 
 ```python
 client.models.generate_content(
-    model="gemini-2.5-flash-lite",
+    model="gemini-3.5-flash-lite",
     contents="Hi",                                  # not "messages"
     config=types.GenerateContentConfig(
         system_instruction="You are concise.",      # third name for the same thing
@@ -65,7 +65,7 @@ Every SDK carries the same four components under different names: a system instr
 
 In practice, a separate adapter per provider is not needed. Some time around 2024, "OpenAI-compatible" became the de facto interface for non-Anthropic LLM endpoints [18][19]. By 2026, Google Gemini, every local-model runner (Ollama, LM Studio, vLLM, llama.cpp), every aggregator (OpenRouter, Together, Replicate), and most cloud-hosted open-weights providers (Mistral, DeepSeek, Qwen, Kimi) all expose an HTTP endpoint that speaks OpenAI's request and response shape. Pointing the official `openai` Python SDK at their `base_url` with their `api_key` is enough, and everything works.
 
-Gemini is the example most relevant to this chapter. The native shape was the third snippet above; through the OpenAI SDK it becomes:
+Gemini is the example most relevant to this chapter. The native shape was the third snippet above; through the OpenAI SDK it becomes the following. The model name comes from Google's own list [20]:
 
 ```python
 from openai import OpenAI
@@ -75,7 +75,7 @@ client = OpenAI(
     base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
 )
 client.chat.completions.create(
-    model="gemini-2.5-flash-lite",
+    model="gemini-3.5-flash-lite",
     messages=[{"role": "user", "content": "Hi"}],
 )
 ```
@@ -125,7 +125,7 @@ from providers.base import Provider
 class AnthropicProvider(Provider):
     def __init__(
         self,
-        model: str = "claude-opus-4-6",
+        model: str = "claude-opus-5-6",
         max_tokens: int = 16000,
         api_key: str | None = None,
     ):
@@ -170,7 +170,7 @@ from providers.base import Provider
 class OpenAIProvider(Provider):
     def __init__(
         self,
-        model: str = "gpt-5",
+        model: str = "gpt-5.6-terra",
         max_tokens: int = 16000,
         api_key: str | None = None,
         base_url: str | None = None,
@@ -212,7 +212,7 @@ Switching to real streaming requires changing only two lines:
                 yield chunk.choices[0].delta.content      # <-- was a single yield
 ```
 
-Notice that OpenAI's streaming response is a plain iterator, not a context manager. Anthropic wraps the stream in `with` so it can clean up the underlying HTTP connection deterministically, while OpenAI's SDK relies on garbage collection. 
+Notice that OpenAI's streaming response is a plain iterator, not a context manager. Anthropic wraps the stream in `with` so it can clean up the underlying HTTP connection deterministically, while OpenAI's stream closes itself once it has been read to the end.
 
 Also,  `chunk.choices[0].delta.content` can be empty. OpenAI's stream events are nested inside a list of choices, and a delta with no `content` is a signal that the chunk is something else, usually a tool-call delta or a finish-reason marker. The `if chunk.choices and chunk.choices[0].delta.content` guard is what filters down to actual text. The empty-content branches come back into play once tool calls are added.
 
@@ -279,7 +279,7 @@ import os
 from providers.openai_compatible_provider import OpenAIProvider
 
 DEFAULT_PROVIDER = OpenAIProvider(
-    model="gemini-2.5-flash-lite",
+    model="gemini-3.5-flash-lite",
     api_key=os.environ["GEMINI_API_KEY"],
     base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
 )
@@ -298,7 +298,9 @@ Switch the line back to `AnthropicProvider()` and ask the same question:
 
 ```
 you: who made you, and what model are you running?
-assistant: I'm Claude, made by Anthropic.
+assistant: I'm Claude, made by Anthropic. I don't know which specific
+model version I'm running; your local agent's configuration or logs
+should show it.
 ```
 
 ## Building automatic failover
@@ -340,7 +342,7 @@ class FallbackProvider(Provider):
 
 The `yielded_anything` flag draws the line between a safe fallback and a corrupt one. Once any text has reached the user, switching providers would splice a second model's output onto the first mid-reply, so an error raised after the first delta aborts the whole call. Only pre-flight failures — auth errors, rate limits, connection errors that fire before any byte is streamed — fall back to the next provider.
 
-The other thing to notice is what "Exception" means here. Catching everything is the simple version and is fine for a chapter. In production, retryable errors (HTTP 429 rate-limit, HTTP 5xx, connection timeouts) should be distinguished from non-retryable ones (HTTP 400 bad request, HTTP 401 auth) since the second class will fail on the next provider too, and trying it just adds latency to a guaranteed failure. Exercise 2 covers adding that distinction.
+The other thing to notice is what "Exception" means here. Catching everything is the simple version and is fine for a chapter. In production, two kinds of failure deserve different treatment. A rate limit (HTTP 429), a server error (5xx), a dropped connection, or a rejected API key (401) belongs to one provider, so the next one may well succeed. A malformed request (HTTP 400) usually belongs to the agent and tends to fail everywhere, so trying the rest of the chain only adds latency and hides the bug. Exercise 2 covers adding that distinction.
 
 To use it, replace the `DEFAULT_PROVIDER` line in `main.py`:
 
@@ -353,9 +355,9 @@ from providers.openai_compatible_provider import OpenAIProvider
 
 DEFAULT_PROVIDER = FallbackProvider([
     AnthropicProvider(),
-    OpenAIProvider(model="gpt-5"),
+    OpenAIProvider(model="gpt-5.6-terra"),
     OpenAIProvider(
-        model="gemini-2.5-flash-lite",
+        model="gemini-3.5-flash-lite",
         api_key=os.environ["GEMINI_API_KEY"],
         base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
     ),
@@ -371,10 +373,10 @@ chain: list[Provider] = []
 if os.environ.get("ANTHROPIC_API_KEY"):
     chain.append(AnthropicProvider())
 if os.environ.get("OPENAI_API_KEY"):
-    chain.append(OpenAIProvider(model="gpt-5"))
+    chain.append(OpenAIProvider(model="gpt-5.6-terra"))
 if os.environ.get("GEMINI_API_KEY"):
     chain.append(OpenAIProvider(
-        model="gemini-2.5-flash-lite",
+        model="gemini-3.5-flash-lite",
         api_key=os.environ["GEMINI_API_KEY"],
         base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
     ))
@@ -393,7 +395,7 @@ uv run main.py
 # assistant: I'm Claude, made by Anthropic.
 ```
 
-2. When Anthropic is down, OpenAI takes over.**
+2. When Anthropic is down, OpenAI takes over:
 
 ```bash
 ANTHROPIC_API_KEY=bogus uv run main.py
@@ -403,7 +405,7 @@ ANTHROPIC_API_KEY=bogus uv run main.py
 
 The first try (Anthropic) raises an authentication error immediately, before any byte has been streamed, so `FallbackProvider` walks to the next entry. The user sees no error, only a higher first-token latency.
 
-3. Testing further, simulate the situation when Anthropic and OpenAI down so that Gemini takes over.**
+3. Testing further, simulate Anthropic and OpenAI both being down, so that Gemini takes over:
 
 ```bash
 ANTHROPIC_API_KEY=bogus OPENAI_API_KEY=bogus uv run main.py
@@ -425,7 +427,7 @@ What this exercise does not verify is the mid-stream guard (`yielded_anything`).
 
 ## A note on `litellm` and similar libraries
 
-Anyone who has looked at the agent ecosystem has probably seen `litellm` [24]. This is a Python library whose entire job is to be the abstraction just written here, but for a hundred providers instead of two. This book choses not to use it for the following reasons.
+Anyone who has looked at the agent ecosystem has probably seen `litellm` [24]. This is a Python library whose entire job is to be the abstraction just written here, but for a hundred providers instead of two. This book chooses not to use it for the following reasons.
 
 First, the book's purpose is to understand how agents work. A library that hides every provider under one function call does not teach the foundational concepts. After this chapter, reading `litellm`'s source code and recognizing what it is doing becomes possible, and Exercise 4 walks through that mapping.
 
@@ -447,27 +449,27 @@ As in the previous chapters, a few pieces are worth tracing once the chapter's o
 
 Nanobot uses `AsyncAnthropic` and `AsyncOpenAI`, with `max_retries=0` on the SDK and the centralized retry policy in `chat_stream_with_retry()` instead. The SDK's default exponential-backoff retry interacts badly with streaming: retrying a half-delivered stream produces duplicate output. Centralizing retries lets the policy stay aware of which streams are mid-flight.
 
-Each `__anext__()` on the stream is wrapped in `asyncio.wait_for(..., timeout=idle_timeout_s)` (90 seconds by default, controlled by `NANOBOT_STREAM_IDLE_TIMEOUT_S`). Without that, a half-open TCP connection can hang the agent indefinitely because the SDK does not time out on its own.
+Each `__anext__()` on the stream is wrapped in `asyncio.wait_for(..., timeout=idle_timeout_s)` (90 seconds by default, controlled by `NANOBOT_STREAM_IDLE_TIMEOUT_S`). Without that, a half-open TCP connection can leave the agent waiting for the SDK's own default timeout, which is ten minutes.
 
 ## Exercises
 
 1. **Native Gemini provider.** Install `google-genai` and write a `GeminiProvider` that uses Gemini's native SDK (the third example near the top of this chapter). It will be more fiddly than `OpenAIProvider` because the message shape is more different — `contents` instead of `messages`, `system_instruction` inside a config object, a different stream API. Once it works, weigh whether the native provider is preferable to using Gemini through `OpenAIProvider`. The right answer depends on whether any Gemini-specific feature is needed.
 
-2. **Smarter `FallbackProvider`.** Extend the version from this chapter to distinguish retryable from non-retryable errors. Catch the SDK exceptions explicitly: `anthropic.RateLimitError`, `anthropic.APIStatusError`, `openai.RateLimitError`, `openai.APIStatusError`, `httpx.ConnectError`. Fall back on rate limits, 5xx status codes, and connection errors; re-raise everything else (auth errors, 4xx bad-request errors) immediately, since the next provider will fail the same way. Add exponential backoff between attempts. Test it by setting one provider's API key to a bogus value (auth failure → re-raise immediately, no fallback) and a different one to a real key (works on first try).
+2. **Smarter `FallbackProvider`.** Extend the version from this chapter to distinguish retryable from non-retryable errors. Catch the SDK exceptions explicitly: `anthropic.RateLimitError`, `anthropic.APIStatusError`, `openai.RateLimitError`, `openai.APIStatusError`, `httpx.ConnectError`. Fall back on rate limits, 5xx status codes, connection errors, and authentication errors (401 and 403), since each of those is specific to one provider. Re-raise other 4xx errors immediately: a malformed request is likely to fail everywhere. Add exponential backoff between attempts. Test both paths: a bogus API key should fall through to the next provider, and a request with an invalid `max_tokens` such as `-1` should raise at once.
 
-3. **Cost-routed provider.** Write a `RoutedProvider` that picks a cheaper backend for short messages and a stronger one for longer messages. Trivial heuristic: if `sum(len(m["content"]) for m in messages) < 2000`, use Haiku or `gpt-5-mini`; otherwise use Opus or `gpt-5`. This is a tiny example of the routing pattern Chapter 19 will revisit when subagents need to choose their own backend.
+3. **Cost-routed provider.** Write a `RoutedProvider` that picks a cheaper backend for short messages and a stronger one for longer messages. Trivial heuristic: if `sum(len(m["content"]) for m in messages) < 2000`, use Haiku or `gpt-5.6-terra`; otherwise use Opus or `gpt-5.6-sol`. This is a tiny example of the routing pattern Chapter 19 will revisit when subagents need to choose their own backend.
 
 4. **Stretch: map `litellm` to the provider abstraction.** Clone `litellm` (the repository for this book already has it under [litellm/](../litellm/)) and open [`litellm/llms/base_llm/chat/transformation.py`](https://github.com/BerriAI/litellm/blob/487479eff76da099b358d06cfea0b6508fac4ef0/litellm/llms/base_llm/chat/transformation.py). Read `BaseConfig` carefully — focus on `transform_request`, `map_openai_params`, and `get_supported_openai_params`. Then open [`litellm/llms/anthropic/chat/transformation.py`](https://github.com/BerriAI/litellm/blob/487479eff76da099b358d06cfea0b6508fac4ef0/litellm/llms/anthropic/chat/transformation.py) and read `AnthropicConfig.transform_request`. Notice the direction of translation: in litellm, the *caller* always speaks OpenAI's shape, and each `transform_request` translates *outward* to the provider's native shape. Now refactor the `AnthropicProvider` to accept the same input convention — a flat OpenAI-style `messages` list where the system prompt is `messages[0]` with `role="system"`, instead of the current `(messages, system)` split. A small `_split_system(messages)` helper that pulls out the system message and reformats will be needed. Verify the existing `chat()` loop still works after the change. Then write a paragraph on which direction is easier to teach (caller-shape-as-OpenAI vs. caller-shape-as-`Provider`) and which is easier to scale to a hundred providers.
 
 5. **Stretch: nanobot's prompt-caching strategy.** Open [`nanobot/nanobot/providers/anthropic_provider.py`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/providers/anthropic_provider.py) and find [`_apply_cache_control`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/providers/anthropic_provider.py#L379) (around line 379). Notice it places markers in three places: the tail of the system prompt, `messages[-2]`, and indexed tool entries. Implement a simplified version inside the `AnthropicProvider.stream` method: take `system` and `messages`, and attach `cache_control={"type": "ephemeral"}` to the system message *and* to `messages[-2]` (skip the second marker if there are fewer than three messages). Run a 6-turn conversation against a padded workspace (use the technique from Chapter 4 Exercise 5 to push the system prompt above the cache threshold), and print `final.usage.cache_read_input_tokens` after each turn. The numbers should climb starting at turn 3. Then predict why nanobot caches `messages[-2]` and not `messages[-1]`, validate the prediction by trying both, and compare the read counts. Hint: think about what changes between consecutive turns and what does not.
 
-6. **Stretch: nanobot's error categorization.** Open [`nanobot/nanobot/providers/openai_compat_provider.py`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/providers/openai_compat_provider.py) and find where it categorizes errors. Notice how it distinguishes rate-limit errors from context-window-exceeded errors from generic transient errors. Add the same categorization to the `OpenAIProvider`: define a small enum (`ErrorCategory.RATELIMIT`, `ErrorCategory.CONTEXT_WINDOW`, `ErrorCategory.TRANSIENT`, `ErrorCategory.PERMANENT`) and a helper `_categorize(error: Exception) -> ErrorCategory`. Wire the categorization into the `FallbackProvider` from this chapter so that `CONTEXT_WINDOW` errors are re-raised immediately (the next provider has the same context limit), `RATELIMIT` and `TRANSIENT` trigger a fallback, and `PERMANENT` errors are re-raised. Test each branch.
+6. **Stretch: nanobot's error categorization.** Open [`nanobot/nanobot/providers/openai_compat_provider.py`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/providers/openai_compat_provider.py) and find where it categorizes errors. Notice how it distinguishes rate-limit errors from context-window-exceeded errors from generic transient errors. Add the same categorization to the `OpenAIProvider`: define a small enum (`ErrorCategory.RATELIMIT`, `ErrorCategory.CONTEXT_WINDOW`, `ErrorCategory.TRANSIENT`, `ErrorCategory.AUTH`, `ErrorCategory.PERMANENT`) and a helper `_categorize(error: Exception) -> ErrorCategory`. Wire the categorization into the `FallbackProvider` from this chapter so that `RATELIMIT`, `TRANSIENT`, and `AUTH` trigger a fallback, `CONTEXT_WINDOW` errors are re-raised immediately (the conversation has to shrink, and a second provider with a similar limit will not help), and `PERMANENT` errors are re-raised. Test each branch.
 
 ## References
 
 [1] *Pricing.* Anthropic. <https://www.anthropic.com/pricing>
 
-[2] *Gemini 2.5 Flash-Lite is now stable and generally available.* Google Developers Blog. <https://developers.googleblog.com/en/gemini-25-flash-lite-is-now-stable-and-generally-available/>
+[2] *Gemini Developer API pricing.* Google AI for Developers. <https://ai.google.dev/gemini-api/docs/pricing>
 
 [3] *LMArena leaderboard.* <https://lmarena.ai/>
 

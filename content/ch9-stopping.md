@@ -1,6 +1,6 @@
 # Chapter 9: Stopping Conditions
 
-Chapter 8 made the agent loop continuos, adding the scratchpad across turns and tool results with a size budget. What the loop still cannot tell apart, though, are the reasons an iteration ends: a clean completion, a `max_tokens` cut-off, a refusal, a runaway, a user pressing Ctrl-C, or a provider failure all collapse into the same exit path.
+Chapter 8 made the agent loop continuous, adding the scratchpad across turns and tool results with a size budget. What the loop still cannot tell apart, though, are the reasons an iteration ends: a clean completion, a `max_tokens` cut-off, a refusal, a runaway, a user pressing Ctrl-C, or a provider failure all collapse into the same exit path.
 
 In this chapter an explicit stop reason on every reply is added, treating the iteration cap and user interruption as named conditions.
 
@@ -29,7 +29,7 @@ class Reply:
     tool_calls: list[ToolCall] = field(default_factory=list)
 ```
 
-Add a normalized stop reason as a plain string. The provider interface will performs the normalization so the loop does not have to be aware of provider-specific reason names:
+Add a normalized stop reason as a plain string. The provider performs the normalization so the loop does not have to be aware of provider-specific reason names:
 
 ```python
 @dataclass
@@ -135,6 +135,16 @@ return Reply(
 )
 ```
 
+One more line protects against services that imitate OpenAI's API loosely. The loop is about to trust `stop_reason` to decide whether to run tools, and a compatible backend may report `stop` even when its reply contains tool calls. Without a correction those calls would be dropped silently, so the provider checks just before building the `Reply`:
+
+```python
+stop_reason = _OPENAI_STOP.get(finish_reason_raw or "", finish_reason_raw or "end_turn")
+if tool_calls and stop_reason == "end_turn":  # <-- new
+    stop_reason = "tool_use"
+
+return Reply(text="".join(text_parts), tool_calls=tool_calls, stop_reason=stop_reason)
+```
+
 Both providers now hand the loop a single normalized vocabulary regardless of which backend produced the reply. The `FallbackProvider` needs no change since it just returns whatever the underlying provider returned, including the stop reason.
 
 ## Reacting to the stop reason
@@ -143,7 +153,7 @@ Now the loop can branch on the `stop_reason` carried by `Reply`:
 
 - `"tool_use"` means the model wants to use a tool. Run the tool calls, append observations, iterate.
 - `"end_turn"` means the model is done. Return the text.
-- Anything else (`max_tokens`, `refusal`, an unknown value) means the model stopped for a reason the loop should surface to the user with a marker rather than passing off as a clean finish. This cases was silenced until now.
+- Anything else (`max_tokens`, `refusal`, an unknown value) means the model stopped for a reason the loop should surface to the user with a marker rather than passing off as a clean finish. This case was silenced until now.
 
 Every one of those three paths starts from the same `Reply`, so the branch is really a dispatch on one field of it:
 
@@ -160,7 +170,7 @@ flowchart LR
 
 The `tool_use` branch is the only one that loops back into another provider call; the other two both return, differing only in whether a note gets attached first. That shape is what the code below implements.
 
-The last case should be explicitely signaled to the model on the next turn: wrap a short marker around the partial text before returning it. Define the marker lookup at the top of `agent/loop.py`:
+The last case should be explicitly signaled to the model on the next turn: wrap a short marker around the partial text before returning it. Define the marker lookup at the top of `agent/loop.py`:
 
 ```python
 _STOP_REASON_NOTES = {
@@ -172,6 +182,8 @@ _STOP_REASON_NOTES = {
 The loop built in Chapter 8 branches on the shape of the reply: when `reply.tool_calls` is empty it appends the assistant text and returns, and otherwise it runs the tool block and iterates. Now the `tool_use` branch becomes the only path that `continue`s the loop and carries the Chapter 8 tool-handling block verbatim, while every other stop reason falls through to a single shared exit that knows how to attach a note.
 
 It is important to know that the `tool_use` branch goes first because it is the only branch that continues the loop. Also, the trailing `[stopped: <name>]` clause exists so that a backend update which introduces a new stop reason shows up in the user-visible transcript instead of being silently equated with a clean finish.
+
+The note has two readers. The model finds it in `messages` on the next turn, and the user has to see it on the screen, which shows only what goes through `on_text_delta`. The code therefore sends the note through the callback as well. Without that, a refusal with no text would look like an empty reply.
 
 The whole `agent_step` loop body in `agent/loop.py` becomes:
 
@@ -210,18 +222,43 @@ for _ in range(MAX_ITERATIONS):
 
     final_text = reply.text
     note = _STOP_REASON_NOTES.get(reply.stop_reason)
+    if note is None and reply.stop_reason != "end_turn":
+        note = f"[stopped: {reply.stop_reason}]"
     if note:
-        final_text = f"{final_text}\n\n{note}" if final_text else note
-    elif reply.stop_reason != "end_turn":
-        final_text = f"{final_text}\n\n[stopped: {reply.stop_reason}]"
+        if final_text:
+            note = f"\n\n{note}"
+        final_text += note
+        if on_text_delta:
+            on_text_delta(note)
 
     messages.append({"role": "assistant", "content": final_text})
     return final_text
 ```
 
+A refusal needs one more step. The refused question is still in `messages`, so it goes back to the model with every later request and can be refused every time. In one test, a harmless "what is 2+2?" was declined for this reason alone. The remedy is to drop the refused turn. Keep a reference to the user message when the turn begins, and remove everything from that message onward when the model refuses. The first change is at the top of `agent_step`:
+
+```python
+user_turn = {"role": "user", "content": user_message}  # <-- new
+messages.append(user_turn)
+```
+
+The second goes just before the final append:
+
+```python
+    if reply.stop_reason == "refusal":  # <-- new
+        while messages.pop() is not user_turn:
+            pass
+        return final_text
+
+    messages.append({"role": "assistant", "content": final_text})
+    return final_text
+```
+
+The user still sees the note, and the next question starts from the conversation as it was before the refusal.
+
 ## The iteration cap
 
-The next fragility from the chapter opener is the runaway loop: the model can keep issuing tool calls past any reasonable budget, and the loop defence is a hardcoded `MAX_ITERATIONS = 10`and a single line at the bottom of `agent_step` that returns a string and lets the function fall off the end:
+The next fragility from the chapter opener is the runaway loop: the model can keep issuing tool calls past any reasonable budget, and the loop defence is a hardcoded `MAX_ITERATIONS = 10` and a single line at the bottom of `agent_step` that returns a string and lets the function fall off the end:
 
 ```python
 return "I exceeded the maximum number of steps without producing a final answer."
@@ -238,19 +275,22 @@ MAX_ITERATIONS_NOTE = (
 
 
 def agent_step(...):
-    messages.append({"role": "user", "content": user_message})
+    user_turn = {"role": "user", "content": user_message}
+    messages.append(user_turn)
 
     for _ in range(MAX_ITERATIONS):
         # --- loop body as above; returns from inside on any terminal stop ---
         ...
 
     messages.append({"role": "assistant", "content": MAX_ITERATIONS_NOTE})
+    if on_text_delta:
+        on_text_delta(MAX_ITERATIONS_NOTE)
     return MAX_ITERATIONS_NOTE
 ```
 
 ## When the user wants out
 
-Pressing Ctrl-C during `input("you: ")` already works — `chat()` catches `KeyboardInterrupt` at the prompt and exits cleanly. Pressing Ctrl-C while the model is mid-stream, or while a tool is running, currently dumps a traceback and ends the program. Instead, the interrupt can be caught inside `agent_step`, leaving the conversation in a valid state, printing a short note, and returning control to the REPL so the user can ask something else.
+Python turns Ctrl-C into a `KeyboardInterrupt` exception [3]. Pressing it during `input("you: ")` already works — `chat()` catches `KeyboardInterrupt` at the prompt and exits cleanly. Pressing Ctrl-C while the model is mid-stream, or while a tool is running, currently dumps a traceback and ends the program. Instead, the interrupt can be caught inside `agent_step`, leaving the conversation in a valid state, printing a short note, and returning control to the REPL so the user can ask something else.
 
 There is a structural invariant to worry about. Every assistant `tool_call` must be followed by a `tool` message with a matching `tool_call_id` before the next provider request, or the API will reject the request. The interrupt itself can land in three places: during the provider call (streaming text or tool-call deltas), in between provider call and tool execution, or in the middle of a tool's `run`. In all three the worst-case message tail looks the same: a user prompt, then some intermediate assistant/tool pairs, then a half-finished `(assistant tool_calls, …)` with one or more tool results missing:
 
@@ -304,13 +344,16 @@ Then `agent_step` wraps its loop in the catch (the body of the loop is the one s
 
 ```python
 def agent_step(...) -> str:
-    messages.append({"role": "user", "content": user_message})
+    user_turn = {"role": "user", "content": user_message}
+    messages.append(user_turn)
 
     try:
         for _ in range(MAX_ITERATIONS):
             # --- loop body, may raise KeyboardInterrupt ---
             ...
         messages.append({"role": "assistant", "content": MAX_ITERATIONS_NOTE})
+        if on_text_delta:
+            on_text_delta(MAX_ITERATIONS_NOTE)
         return MAX_ITERATIONS_NOTE
     except KeyboardInterrupt:
         _backfill_orphan_tool_results(messages)
@@ -321,30 +364,36 @@ def agent_step(...) -> str:
 
 Notice that `chat()`'s outer `except KeyboardInterrupt` around `input(...)` still works the same way. It catches Ctrl-C at an idle prompt and exits the program, while the new one catches Ctrl-C during a turn and returns to the prompt. 
 
-Synthetic tool result gets `name: "<interrupted>"` rather than the tool's real name because `name` is what the model uses to match a result to its earlier call. An interrupted run did not really produce a result, and labeling it with the real tool name would invite the model to treat the placeholder as one. 
+The synthetic result carries the real `tool_call_id`, because that is the field the API uses to pair a result with its call. Its `name` is only a label for whoever reads the message list later, and `"<interrupted>"` makes the placeholder easy to spot next to genuine results. The model learns what happened from the content, `[interrupted]`.
 
 Press Ctrl-C in the middle of a model's response now:
 
 ```
 chat — Ctrl-D or empty line to exit
 
-you: generate a text of 400 words
+you: write a 400-word story about a lighthouse keeper
 
-assistant: 
+assistant: The Last Keeper of Harrow Point
 
-Here is a text on the topic of **curiosity and its role^C
+Every evening at dusk, Tomas Vey climbed the hundred and twelve steps to
+the lamp room, though nobody required it anymore.
+
+...
+
+The flame caught on the^C
 
 
 you: what happened with your last iteration?
 
-assistant: It looks like my previous response was interrupted before I could complete it. Let me try again — here's a 400-word text for you:
+assistant: It was interrupted before any of the story was written. I can't
+see why: it could have been stopped on your end or cut off by a technical
+problem.
 
----
-
-The world of technology continues to evolve at a pace that few could have predicted even a decade ago. What once seemed like science fiction has become part of everyday life. Smartphones, cloud computing, and artificial intelligence are no longer novelties but essential tools that shape how we work, communicate, and think.
-
-...
+Do you want me to write the 400-word lighthouse keeper story now, or would
+you like to change anything first?
 ```
+
+The program survives, the conversation continues, and the model knows that something stopped it. It is mistaken about one thing: several paragraphs had already appeared on the screen. They were printed as they arrived but never added to `messages`, because the reply was cut off before `provider.call` returned. All the model has is the `[interrupted]` note.
 
 ## When the provider blows up
 

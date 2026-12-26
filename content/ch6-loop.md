@@ -6,7 +6,7 @@ This chapter introduces an _agent loop_: an inner loop that lets a single user m
 
 ## The shape of the inner loop
 
-Through Chapter 5 the agent ran a single loop: `chat()` read a line, called the provider once, printed the reply, and looped back for the next line, reasulting in one user message and one model call. This chapter nests a second loop called `agent_step()` inside that one.
+Through Chapter 5 the agent ran a single loop: `chat()` read a line, called the provider once, printed the reply, and looped back for the next line, resulting in one user message and one model call. This chapter nests a second loop called `agent_step()` inside that one.
 
 ```mermaid
 %%{init: {"flowchart": {"nodeSpacing": 20, "rankSpacing": 25, "padding": 6}, "themeVariables": {"fontSize": "8px"}, "themeCSS": ".flowchart-link, .edgePath .path { stroke-width: 0.5px; }"}}%%
@@ -47,7 +47,7 @@ Every iteration runs the same four moments — the _reason, act, observe_ cycle 
 
 ## Picking a wire format
 
-All modern providers support tool calls as a first-class field in their request and response shapes(Anthropic [2], OpenAI [3], and Google [4] each have their own variant). The model emits a structured tool call in its own slot (separate from text), the runtime executes the tool, and the result returns in another structured slot on the next request. Chapter 7 wires the agent up to those native APIs.
+All modern providers support tool calls as a first-class field in their request and response shapes (Anthropic [2], OpenAI [3], and Google [4] each have their own variant). The model emits a structured tool call in its own slot (separate from text), the runtime executes the tool, and the result returns in another structured slot on the next request. Chapter 7 wires the agent up to those native APIs.
 
 This chapter takes a simpler route. The 2022 ReAct paper [1] showed that an unmodified model can be driven to reason and act just by labelling its output (`Thought:` / `Action:` / `Observation:`) and feeding the results back. A careful system prompt and a small parser are enough to teach an off-the-shelf model to use tools, with no provider API and no fine-tuning. Doing it by hand is also the pedagogical point: it keeps every moving part visible until Chapter 7 hides them behind a structured API.
 
@@ -106,7 +106,7 @@ def build_agent_system() -> str:
     return f"{build_context()}\n\n{TOOL_INSTRUCTIONS}"
 ```
 
-Look closely at the body of `build_agent_system`: it calls `build_context()` from Chapter 5, then appends `TOOL_INSTRUCTIONS` on the end. The whole protocol lives in plain English in the system prompt. Anthropic's _Building effective agents_ surveys this style of construction across a wide range of agentic patterns [5].
+Look closely at the body of `build_agent_system`: it calls `build_context()` from Chapter 3, then appends `TOOL_INSTRUCTIONS` on the end. The whole protocol lives in plain English in the system prompt. Anthropic's _Building effective agents_ surveys this style of construction across a wide range of agentic patterns [5].
 
 ## Parsing the model's reply
 
@@ -266,10 +266,10 @@ Run `uv run main.py` and ask for the time:
 chat — Ctrl-D or empty line to exit
 
 you: what is the current UTC time, to the second?
-[iter 0] reply='\n\n{"tool": "now", "args": {}}'
-[iter 1] reply='The current UTC time is **2026-05-08 13:30:45** (Friday, May 8, 2026).'
+[iter 0] reply='{"tool": "now", "args": {}}'
+[iter 1] reply='14:34:13 UTC on 26 December 2026.'
 
-assistant: The current UTC time is **2026-05-08 13:30:45** (Friday, May 8, 2026).
+assistant: 14:34:13 UTC on 26 December 2026.
 
 you: ^D
 ```
@@ -290,22 +290,22 @@ sequenceDiagram
     A->>M: stream(messages, system)
     M-->>A: {"tool": "now", "args": {}}
     A-->>T: _now({})
-    T-->>A: 2026-05-08T13:30:45.117823+00:00
+    T-->>A: 2026-12-26T14:34:13.117823+00:00
     note right of A: append <tool_result> as a user message
     end
     rect rgb(238, 248, 240)
     note right of A: iter 1 — final answer
     A->>M: stream(messages, system)
-    M-->>A: "The current UTC time is **2026-05-08 13:30:45** …"
+    M-->>A: "14:34:13 UTC on 26 December 2026."
     end
     A-->>C: final reply (string)
 ```
 
-The first iteration is the tool call. The model decided the question needed real-time information and emitted `{"tool": "now", "args": {}}`. One detail is worth pausing on: the reply actually begins with `\n\n` — two blank lines the model added in front of its JSON the way it might in front of a normal paragraph. That is exactly the kind of incidental noise that motivates the `text.strip()` at the top of `_parse_tool_call`. Without it, the parser would reject this perfectly valid tool call because the raw string does not start with `{`.
+The first iteration is the tool call. The model decided the question needed real-time information and emitted `{"tool": "now", "args": {}}`. This reply is clean, but models sometimes put blank lines in front of the JSON, the way they might before a normal paragraph. That is why `_parse_tool_call` starts with `text.strip()`: without it, a perfectly valid tool call would be rejected because the raw string does not start with `{`.
 
-Between the two iterations, work happens that the trace does not show: the loop called `_now`, got back something like `2026-05-08T13:30:45.117823+00:00`, wrapped it in a `<tool_result>` block, and appended it as a synthetic user message. The debug line prints only the model's output, so the tool result itself is invisible from this trace alone.
+Between the two iterations, work happens that the trace does not show: the loop called `_now`, got back something like `2026-12-26T14:34:13.117823+00:00`, wrapped it in a `<tool_result>` block, and appended it as a synthetic user message. The debug line prints only the model's output, so the tool result itself is invisible from this trace alone.
 
-The second iteration is the final answer. The model saw the tool result and produced natural language. The reply contains no JSON, so `_parse_tool_call` returns `None`, `agent_step` returns the string, and the turn ends. Notice what the model did with the raw ISO timestamp it received: it dropped the timezone suffix, dropped the microseconds (despite "to the second" arguably calling for them), added the day of the week, and wrapped the time in markdown bold. The model owns the shape of the answer — `_now` returns one canonical string, and every model is free to render it differently.
+The second iteration is the final answer. The model saw the tool result and produced natural language. The reply contains no JSON, so `_parse_tool_call` returns `None`, `agent_step` returns the string, and the turn ends. Notice what the model did with the raw ISO timestamp it received: it dropped the microseconds, moved the time to the front, and wrote out the date in words. The model owns the shape of the answer — `_now` returns one canonical string, and every model is free to render it differently.
 
 Now ask a question that does not require the tool:
 
@@ -342,7 +342,7 @@ First of all, a pipeline of message-list governance runs before every model call
 
 Nanobot also has per-iteration checkpointing. [`_emit_checkpoint`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/agent/runner.py#L853) fires at two points inside `AgentRunner.run` — after the model emits tool calls (`phase: awaiting_tools`) and after the tools complete (`phase: tools_completed`). The checkpoint goes to session metadata, so if the process is killed mid-tool, the next run can restore the partial state and continue from there. This matters for tool calls that have already done work in the world. The toy `agent_step` has no such recovery path because every tool here is in-process and idempotent.
 
-Finallty, both `AgentRunner.run` and [`_execute_tools`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/agent/runner.py#L695) are `async`. Production agents have to hand control back to the event loop while a tool runs (HTTP requests, subprocesses, model calls), so the whole runner is built around `await` rather than around blocking calls. Tools themselves are dispatched through [`_run_tool`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/agent/runner.py#L731), which can run several tools concurrently when the model asks for them in a single turn. 
+Finally, both `AgentRunner.run` and [`_execute_tools`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/agent/runner.py#L695) are `async`. Production agents have to hand control back to the event loop while a tool runs (HTTP requests, subprocesses, model calls), so the whole runner is built around `await` rather than around blocking calls. Tools themselves are dispatched through [`_run_tool`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/agent/runner.py#L731), which can run several tools concurrently when the model asks for them in a single turn. 
 
 ## Exercises
 

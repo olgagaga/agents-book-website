@@ -7,7 +7,7 @@ This chapter folds the current code into a small CLI tool that holds a conversat
 
 ## The accumulation pattern
 
-The pattern behind building a conversation looks like this:
+The pattern behind building a conversation looks like this [1]:
 
 ```
 1. Start with an empty list.
@@ -32,11 +32,11 @@ Back in `main.py`, the existing call to the model can be wrapped into an `llm` f
 ```python
 def llm(messages):
     response = client.messages.create(
-        model="claude-opus-4-6",
-        max_tokens=1024,
+        model="claude-opus-5-6",
+        max_tokens=16000,
         messages=messages,
     )
-    return response.content[0].text
+    return "".join(block.text for block in response.content if block.type == "text")
 ```
 
 One improvement that should be introduced is a docstring. It is a one-line summary at the top of the function, following PEP 257 [3], that explains what the function does to anyone reading it. Moreover, tools like Sphinx [4] can turn those into browsable HTML docs. Also, type annotations, while not enforced at runtime, document expectations at the call site and let static checkers like `mypy` catch a class of bugs before the code runs [5]. Both together yield the following result:
@@ -45,11 +45,11 @@ One improvement that should be introduced is a docstring. It is a one-line summa
 def llm(messages: list[dict]) -> str:
     """Send a list of messages to the model and return the reply text."""
     response = client.messages.create(
-        model="claude-opus-4-6",
-        max_tokens=1024,
+        model="claude-opus-5-6",
+        max_tokens=16000,
         messages=messages,
     )
-    return response.content[0].text
+    return "".join(block.text for block in response.content if block.type == "text")
 ```
 
 From here on both practices are assumed throughout the book without being called out.
@@ -107,7 +107,7 @@ def chat() -> None:
         except (EOFError, KeyboardInterrupt):
             print()
             break
-        if not user_input:                             # <-- new: skip empty submissions
+        if not user_input:                             # <-- new: an empty line exits
             break
         messages.append({"role": "user", "content": user_input})
         reply = llm(messages)
@@ -118,6 +118,8 @@ def chat() -> None:
 
 Also, a one-line greeting at startup helps a fresh reader know what they are looking at, and a `you: ` prefix on the input prompt makes the transcript easy to follow.
 
+The `if __name__ == "__main__":` line at the bottom starts the chat only when the file is run directly, so later chapters can import from `main.py` without launching it [6].
+
 ## Watching the list grow
 
 Every turn appends two entries. After the three exchanges from the run above, the `messages` list looks like this:
@@ -125,11 +127,11 @@ Every turn appends two entries. After the three exchanges from the run above, th
 ```python
 [
     {"role": "user",      "content": "Hi there!"},
-    {"role": "assistant", "content": "Hi there! How are you doing today? ..."},
+    {"role": "assistant", "content": "Hi! How are you doing today? ..."},
     {"role": "user",      "content": "My name is Olga, what is your name?"},
-    {"role": "assistant", "content": "Nice to meet you, Olga! My name is Claude. ..."},
+    {"role": "assistant", "content": "Nice to meet you, Olga! I'm Claude, ..."},
     {"role": "user",      "content": "What is my name?"},
-    {"role": "assistant", "content": "Your name is Olga! You just told me a moment ago. ..."},
+    {"role": "assistant", "content": "Your name is Olga!"},
 ]
 ```
 
@@ -163,7 +165,7 @@ turn N: 2N - 1 messages
 
 The total input-token cost across N turns is therefore proportional to N², not to N. A conversation that is twice as long costs roughly four times as much. This is fine for short interactions but becomes a real problem when an agent is doing something multi-step over hundreds of turns.
 
-Prompt caching (Chapter 4) and memory layers (Chapters 15-17) adress these issues. For now, the takeaway is just that a long conversation is expensive and slow, and the cost grows quadratically. It shows up in the tokens-per-turn report from Exercise 2.
+Prompt caching (Chapter 4) and memory layers (Chapters 15-17) address these issues. For now, the takeaway is just that a long conversation is expensive and slow, and the cost grows quadratically. It shows up in the tokens-per-turn report from Exercise 2.
 
 
 ## Production reference

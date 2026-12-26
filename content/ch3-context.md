@@ -19,7 +19,7 @@ Mechanically, every provider exposes the system prompt slightly differently. The
 
 ```python
 client.messages.create(
-    model="claude-opus-4-6",
+    model="claude-opus-5-6",
     max_tokens=16000,
     system="You are a concise, direct assistant.",
     messages=[{"role": "user", "content": "..."}],
@@ -60,12 +60,12 @@ Do not pad replies with reassurances or smileys.
 def llm(messages: list[dict]) -> str:
     """Send a list of messages to the model and return the reply text."""
     response = client.messages.create(
-        model="claude-opus-4-6",
-        max_tokens=1024,
+        model="claude-opus-5-6",
+        max_tokens=16000,
         system=SYSTEM_PROMPT,
         messages=messages,
     )
-    return response.content[0].text
+    return "".join(block.text for block in response.content if block.type == "text")
 ```
 
 Run `uv run main.py` and try a few short exchanges where the difference will be visible. Three good ideas to start:
@@ -182,12 +182,12 @@ Now delete the hardcoded `SYSTEM_PROMPT` constant added earlier. It is about to 
 def llm(messages: list[dict], system: str = "") -> str: # <-- system parameter added
     """Send a list of messages to the model and return the reply text."""
     response = client.messages.create(
-        model="claude-opus-4-6",
-        max_tokens=1024,
+        model="claude-opus-5-6",
+        max_tokens=16000,
         system=system, # <-- system prompt passed from a function argument
         messages=messages,
     )
-    return response.content[0].text
+    return "".join(block.text for block in response.content if block.type == "text")
 ```
 
 Notice that the system prompt defaults to an empty string. The Anthropic API treats an empty `system` parameter the same as omitting it.
@@ -214,7 +214,7 @@ def chat() -> None:
         print(f"\nassistant: {reply}\n")
 ```
 
-Since the templates are not re-read on every message, editing `persona.md` while the chat is running has no effect until the next restart. That is a deliberate simplification and a hot-reloading variant is explored in Exercise 5.
+Since the templates are not re-read on every message, editing `persona.md` while the chat is running has no effect until the next restart. That is a deliberate simplification and a hot-reloading variant is explored in Exercise 4.
 
 It is worth holding the word "context" loosely in this book. Sometimes "context" means the system prompt (this chapter). Sometimes it means the full input the model sees on a given turn (system + history + current message). Sometimes it means longer-term knowledge the agent has accumulated (Chapters 16 and 17). 
 
@@ -226,20 +226,18 @@ Without templates:
 
 ```
 you: hey who are you
-assistant: Hey there! I'm Claude, an AI assistant made by Anthropic.
-I'm here to help with questions, have conversations, brainstorm ideas,
-write, analyze things, or just chat — pretty much whatever you need. 😊
-
-How about you? What brings you here today?
+assistant: Hey! I'm Claude, an AI assistant made by Anthropic. I can help
+with things like answering questions, writing and editing, coding,
+brainstorming, or just talking something through. What's on your mind?
 ```
 
 With templates:
 
 ```
 you: hey who are you
-assistant: I'm a personal assistant running on your local machine.
-I can help with questions, tasks, coding, writing, research, and
-general problem-solving. What do you need?
+assistant: I'm your personal assistant, an AI running on your local
+machine. I can answer questions, help with code, and take on other tasks
+you hand me. What do you need?
 ``` 
 
 ## Production reference
@@ -262,7 +260,7 @@ As in the previous chapters, a few code chunks in nanobot are worth tracing once
 
 4. **Stretch: hot reload.** Modify `chat` to re-call `build_context()` on every turn. Now editing `persona.md` between messages changes the model's behavior mid-conversation. Useful for iterating on a persona; risky in production because the transcript no longer records which version of the prompt was active when. Most production agents do _not_ hot-reload; the reasons are worth understanding before shipping it.
 
-5. **Stretch: identity injection.** Open [`_get_identity`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/agent/context.py#L68) in [`nanobot/nanobot/agent/context.py`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/agent/context.py). Notice that it prepends a small block describing the runtime — workspace path, OS, Python version, channel — to the system prompt. Reproduce a minimal version: have `build_context` start its output with one line containing the current date, the OS (`platform.system()`), and the local username (`os.getenv("USER")`). Ask the model `where am I running you?` and `what's today?` and notice it now answers correctly without being told. This is the smallest possible example of *dynamic context*, the dynamic-prompt theme that Chapter 15 picks up in earnest.
+5. **Stretch: identity injection.** Open [`_get_identity`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/agent/context.py#L68) in [`nanobot/nanobot/agent/context.py`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/agent/context.py). Notice that it prepends a small block describing the runtime — workspace path, OS, Python version, channel — to the system prompt. Reproduce a minimal version: have `build_context` start its output with one line containing the current date, the OS (`platform.system()`), and the local username (`os.getenv("USER")`). Ask the model `where am I running you?` and `what's today?` and notice it now answers correctly without being told. This is the smallest possible example of *dynamic context*: a prompt that is partly computed at run time.
 
 6. **Stretch: declared ordering.** Right now files are loaded alphabetically, which means `AGENTS.md` happens to come first only because of the `A`. Replace this with explicit ordering driven by `AGENTS.md` itself: have the first list under the heading `## Load order` inside `AGENTS.md` declare which files to load and in what order. Now the directory structure is data and `AGENTS.md` is its index. Compare the readability of this design to the hard-coded `BOOTSTRAP_FILES` list from Exercise 3 — when does each one win?
 

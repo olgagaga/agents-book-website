@@ -10,7 +10,7 @@ There are three main advantages of introducing streaming into the application:
 
 1. Without streaming, the user waits for the entire response, whereas streaming allows to see the first word instantly.
 
-2. The CLI tool will only use streaming for display, but agents that route output to other places (Telegram channel, UI with progressive Markdown redering, downstream tool) can act on partial output because of it.
+2. The CLI tool will only use streaming for display, but agents that route output to other places (Telegram channel, UI with progressive Markdown rendering, downstream tool) can act on partial output because of it.
 
 3. With tools, the model emits the tool name first, then the arguments piece by piece. Without streaming, a tool whose arguments are a 2-KB shell command freezes the agent for seconds while the closing brace is awaited. With streaming, the agent can render `calling read_file('notes.txt')...` the moment the function name commits, and the user has a window to hit Ctrl-C to prevent an agent from doing something destructive. 
 
@@ -74,7 +74,7 @@ The simplest possible streaming call looks like this:
 
 ```python
 with client.messages.stream(
-    model="claude-opus-4-6",
+    model="claude-opus-5-6",
     max_tokens=16000,
     messages=[{"role": "user", "content": "say hi"}],
 ) as stream:
@@ -88,7 +88,7 @@ The `llm` function in Chapter 3 returned the full reply, fetched in one blocking
 
 A generator is a function that uses `yield` instead of `return`. Calling it does not produce its return value, it produces a generator object that suspends the function's execution at each `yield` and resumes it on the next iteration. Local variables stay alive between yields, so the function effectively pauses mid-flight and picks up exactly where it left off when the caller asks for the next value. PEP 255 [3] is the original specification for the historical motivation.
 
-Add the `Iterator` type to the imports at the top of `main.py`:
+Type hints describe a generator with the `Iterator` type [4]. Add it to the imports at the top of `main.py`:
 
 ```python
 from typing import Iterator
@@ -106,8 +106,8 @@ Now wrap `client.messages.stream(...)` in a `with` block and yield each delta as
 def llm(messages: list[dict], system: str = "") -> Iterator[str]:
     """Stream the model's reply, yielding text deltas as they arrive."""
     with client.messages.stream(
-        model="claude-opus-4-6",
-        max_tokens=1024,
+        model="claude-opus-5-6",
+        max_tokens=16000,
         system=system,
         messages=messages,
     ) as stream:
@@ -132,10 +132,10 @@ print("\n")
 messages.append({"role": "assistant", "content": "".join(chunks)})
 ```
 
-Two details are worth noticing. The `flush=True` argument is mandatory: Python's `print` buffers stdout by default, and without flushing the "live" stream will not appear until the buffer fills or the program exits. And the deltas accumulate in a list, joined at the end rather than built up with `reply += text`, because repeated string concatenation is technically O(n²) in Python. The reason is that strings are immutable: `reply += text` cannot grow the existing buffer in place, so the interpreter allocates a fresh string of length `len(reply) + len(text)`, copies the old contents into it, copies the new chunk on the end, and lets the old string be garbage-collected. A list of chunks plus one final `"".join(chunks)` is O(N) in time and O(N·k) in memory: the list holds N pointers to existing string objects, and `join` allocates the final buffer exactly once. The Python FAQ documents this[5]. 
+Two details are worth noticing. The `flush=True` argument is mandatory: Python's `print` buffers stdout by default, and without flushing the "live" stream will not appear until the buffer fills or the program exits. And the deltas accumulate in a list, joined at the end rather than built up with `reply += text`, because repeated string concatenation is technically O(n²) in Python. The reason is that strings are immutable: `reply += text` cannot grow the existing buffer in place, so the interpreter allocates a fresh string of length `len(reply) + len(text)`, copies the old contents into it, copies the new chunk on the end, and lets the old string be garbage-collected. A list of chunks plus one final `"".join(chunks)` is O(N) in time and O(N·k) in memory: the list holds N pointers to existing string objects, and `join` allocates the final buffer exactly once. The Python FAQ documents this [5]. 
 
 
-Run it and notice how the reply now appears word by word instead of arriving as a single block.:
+Run it and notice how the reply now appears word by word instead of arriving as a single block:
 
 ```
 $ uv run main.py
@@ -143,7 +143,10 @@ chat — Ctrl-D or empty line to exit
 
 you: explain how a hash table works in 150 words
 
-assistant: A hash table stores key-value pairs for fast lookup. It works in three steps:...
+assistant: A hash table stores key-value pairs so that lookups take
+roughly constant time, regardless of how many items it holds.
+
+It is backed by an array of slots, often called buckets. ...
 ```
 
 ## Getting the final message after streaming
@@ -164,14 +167,14 @@ with client.messages.stream(...) as stream:
 
 The application now has a streaming client and a system prompt. Streaming reduced the time it takes to display a reply, but it did not change the time it takes to start generating one: every turn still re-processes the entire system prompt and conversation history. With the small example system prompt assembled from template files from Chapter 3 (a few hundred tokens of Markdown), nothing will change. With real templates (skill files, accumulated memory, instructions), the system prompt will become the dominant cost on every turn.
 
-The Anthropic API charges roughly 10% of the normal input-token rate (0.1×) for cached input, with a one-time write cost of about 1.25× when the cache is first populated [6]. Anthropic reports that long prompts can be served at up to 90% lower cost and 85% lower latency once a cache hit lands [7]. Mechanically, providers implement this by retaining the model's KV cache, which is the per-layer key/value tensors produced when the prefix was first processed. The vLLM team's PagedAttention paper [8] is a good in-depth read on how serving systems manage KV-cache memory across many concurrent requests. Skipping prefill is also why cache reads improve time-to-first-token: there is no work to do before the first generated token comes out.
+On Claude Opus 5.6, the Anthropic API charges 5% of the normal input-token rate (0.05×) for cached input, with a one-time write cost of 1.25× when the cache is first populated [6]. Anthropic reports that long prompts can be served at up to 90% lower cost and 85% lower latency once a cache hit lands [7]. Mechanically, providers implement this by retaining the model's KV cache, which is the per-layer key/value tensors produced when the prefix was first processed. The vLLM team's PagedAttention paper [8] is a good in-depth read on how serving systems manage KV-cache memory across many concurrent requests. Skipping prefill is also why cache reads improve time-to-first-token: there is no work to do before the first generated token comes out.
 
 The mechanics on the Anthropic API are simple. Adding `cache_control={"type": "ephemeral"}` at the top level of the request makes the API automatically cache the last cacheable block of the prefix:
 
 ```python
 with client.messages.stream(
-    model="claude-opus-4-6",
-    max_tokens=1024,
+    model="claude-opus-5-6",
+    max_tokens=16000,
     system=system,
     cache_control={"type": "ephemeral"},  # <-- cache added
     messages=messages,
@@ -181,9 +184,9 @@ with client.messages.stream(
 
 After five minutes of inactivity, the cache entry expires and the next request re-writes it [6]. A 1-hour TTL is also available at a higher 2× write cost, useful for prefixes that get reused across long sessions.
 
-It is worth knowing that caching is a strict prefix match. There is also a minimum cacheable size. For Claude Opus 4.7 it is 4,096 tokens, while smaller models have lower thresholds (Sonnet 4.6 sits at 2,048 tokens and Sonnet 4.5 at 1,024) [6]. If the prefix is shorter, the cache silently does nothing and `cache_creation_input_tokens` returns zero. Adding the flag now is harmless and means the moment the workspace passes the threshold, the agent starts saving money without further code changes.
+It is worth knowing that caching is a strict prefix match. There is also a minimum cacheable size. It depends on the model: 512 tokens for Claude Opus 5.6, and up to 4,096 for some older models [6]. If the prefix is shorter, the cache silently does nothing and `cache_creation_input_tokens` returns zero. Adding the flag now is harmless and means the moment the workspace passes the threshold, the agent starts saving money without further code changes.
 
-Verifying that it works comes down to the response's `usage` object, which reports `cache_creation_input_tokens` (tokens written at 1.25×) and `cache_read_input_tokens` (tokens read at 0.1×). After two consecutive requests with the same prefix, the second should report a non-zero `cache_read_input_tokens`. If it does not, something invalidated the cache between the calls, usually a silent timestamp or non-deterministic ordering somewhere in the prefix. Exercise 5 grows the templates directory until the cache kicks in so the difference becomes observable.
+Verifying that it works comes down to the response's `usage` object, which reports `cache_creation_input_tokens` (tokens written at 1.25×) and `cache_read_input_tokens` (tokens read at 0.05×). After two consecutive requests with the same prefix, the second should report a non-zero `cache_read_input_tokens`. If it does not, something invalidated the cache between the calls, usually a silent timestamp or non-deterministic ordering somewhere in the prefix. Exercise 5 grows the templates directory until the cache kicks in so the difference becomes observable.
 
 ## Production reference
 
@@ -195,7 +198,7 @@ As in the previous chapters, a few functions are worth tracing once the chapter'
 - **[`_apply_cache_control()`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/providers/anthropic_provider.py#L379)** is the production version of the single `cache_control={"type": "ephemeral"}` line added here. It marks more than the system prompt: it walks the messages list and the tools list and places markers at each of the four allowed cache breakpoints, so a tool catalog and a long conversation tail are cached independently. The [`_tool_cache_marker_indices`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/providers/base.py#L233) helper on the base class chooses where the breakpoints go; Chapter 7 returns to why the tool catalog is worth caching.
 - **[`chat_stream_with_retry()`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/providers/base.py#L527)** in [`nanobot/nanobot/providers/base.py`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/providers/base.py) wraps `chat_stream` with retry-on-transient-failure logic. Streaming makes retries delicate: by the time a connection drops mid-reply, the first deltas are already on the user's screen, so the policy must decide whether to restart the turn or live with a truncated one.
 
-One safeguard is invisible from a toy script: the idle timeout. Each `__anext__()` on the stream iterator is wrapped in [`asyncio.wait_for(..., timeout=idle_timeout_s)`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/providers/anthropic_provider.py#L582) — 90 seconds by default, set by [`NANOBOT_STREAM_IDLE_TIMEOUT_S`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/providers/anthropic_provider.py#L575). A half-open TCP connection would otherwise hang the agent indefinitely, since the SDK imposes no timeout of its own.
+One safeguard is invisible from a toy script: the idle timeout. Each `__anext__()` on the stream iterator is wrapped in [`asyncio.wait_for(..., timeout=idle_timeout_s)`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/providers/anthropic_provider.py#L582) — 90 seconds by default, set by [`NANOBOT_STREAM_IDLE_TIMEOUT_S`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/providers/anthropic_provider.py#L575). The SDK's own default timeout is ten minutes, so without this guard a half-open TCP connection could leave the agent silent for that long.
 
 ## Exercises
 
@@ -205,9 +208,9 @@ One safeguard is invisible from a toy script: the idle timeout. Each `__anext__(
 
 3. **Get the final message.** Modify `chat` to call `client.messages.stream(...)` directly (not via the `llm` generator) for one turn, so that `stream.get_final_message()` can be called to inspect the result. Print `final.usage` and `final.stop_reason`. Confirm the `stop_reason` is `end_turn` for normal replies. Chapters 7 and 9 need this.
 
-4. **Watch the cache.** Add `cache_control={"type": "ephemeral"}` to the stream call (it is already there in `main.py`). Modify `llm` (or the inline version from Exercise 3) to print `final.usage.cache_creation_input_tokens` and `final.usage.cache_read_input_tokens` after every turn. Run a 5-turn conversation and watch the numbers — most likely both will be zero, because the workspace is below the 4K minimum. That is expected; the next exercise fixes it.
+4. **Watch the cache.** Add `cache_control={"type": "ephemeral"}` to the stream call (it is already there in `main.py`). Modify `llm` (or the inline version from Exercise 3) to print `final.usage.cache_creation_input_tokens` and `final.usage.cache_read_input_tokens` after every turn. Run a 5-turn conversation and watch the numbers — most likely both will be zero, because the system prompt and the short conversation are below the 512-token minimum. If the replies are long enough, the numbers may start to grow near the end. That is expected; the next exercise fixes it.
 
-5. **Force a cache hit.** Pad the workspace with a long Markdown file — a copy of an article, a code reference, anything that brings the system prompt above ~5,000 tokens. Re-run the conversation. The first turn should report a non-zero `cache_creation_input_tokens`; every subsequent turn (within five minutes) should report `cache_read_input_tokens` close to that number, with `input_tokens` (uncached) close to zero. The cost of the system prompt is now down to ~10% of the original.
+5. **Force a cache hit.** Pad the workspace with a long Markdown file — a copy of an article, a code reference, anything that brings the system prompt above ~5,000 tokens. Re-run the conversation. The first turn should report a non-zero `cache_creation_input_tokens`; every subsequent turn (within five minutes) should report `cache_read_input_tokens` close to that number, with `input_tokens` (uncached) close to zero. From the second turn on, the system prompt costs about 5% of what it did.
 
 6. **Stretch: Cancel a stream.** Wrap the `for text in stream.text_stream` loop in a try/except for `KeyboardInterrupt`. When the user hits Ctrl-C, break out cleanly, append the partial reply to `messages`, and return to the input prompt. This is a small piece of "the agent can be interrupted" UX that real assistants need; Chapter 9 treats it more carefully.
 

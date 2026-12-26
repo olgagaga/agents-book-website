@@ -52,15 +52,17 @@ import anthropic
 client = anthropic.Anthropic()
 
 response = client.messages.create(
-    model="claude-opus-4-6",
-    max_tokens=1024,
+    model="claude-opus-5-6",
+    max_tokens=16000,
     messages=[{"role": "user", "content": "Say hello in five words."}]
 )
 
-print(response.content[0].text)
+for block in response.content:
+    if block.type == "text":
+        print(block.text)
 ```
 
-This imports the Anthropic SDK and initializes a client. The next call sends a message to `claude-opus-4-6` and gets the response back. Finally, the reply is printed. Run the script with
+This imports the Anthropic SDK and initializes a client. The next call sends a message to `claude-opus-5-6` and gets the response back. The reply comes back as a list of blocks, so the last three lines go through the list and print the ones that hold text. Run the script with
 
 ```bash
 uv run main.py
@@ -72,10 +74,10 @@ The result is an error message like this:
 TypeError: "Could not resolve authentication method. Expected either api_key or auth_token to be set. Or for one of the `X-Api-Key` or `Authorization` headers to be explicitly omitted"
 ```
 
-Although the API key was added to the `.env` file, the program has not yet been told to read it. That is the job of the `dotenv` library, installed with `uv` the same way as before:
+Although the API key was added to the `.env` file, the program has not yet been told to read it. That is the job of the `python-dotenv` library, which is imported as `dotenv` and installed with `uv` the same way as before:
 
 ```bash
-uv add dotenv
+uv add python-dotenv
 ```
 
 Add two more imports at the top of the file and load environment variables with `dotenv.load_dotenv()`:
@@ -95,7 +97,7 @@ Now the program can read the API key from the environment, and it can be passed 
 client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
 ```
 
-One such run returned `Hello there, how are you?`. The model received the message, generated a reply, and the SDK handed it back as a Python object.
+One such run returned `Hello there, wonderful to meet!`. The model received the message, generated a reply, and the SDK handed it back as a Python object.
 
 ## What is a message?
 
@@ -117,24 +119,24 @@ The `content` field, in this example, is just a string. It can also be a list of
 
 ## What is a token?
 
-The model sees tokens instead of characters. A token is a chunk of text, usually a word, sometimes a word fragment or a single character. The string `"Say hello in five words."` is about seven tokens. The string `"antidisestablishmentarianism"` is also seven, despite being one English word. As a rough rule, one token is about four characters of English text — Anthropic's own estimate for Claude is closer to 3.5, and the exact number varies by language [5].
+The model sees tokens instead of characters. A token is a chunk of text, usually a word, sometimes a word fragment or a single character. The string `"Say hello in five words."` is about eight tokens. The string `"antidisestablishmentarianism"` is about eleven, despite being one English word. As a rough rule, one token is about four characters of English text — Anthropic's own estimate for Claude is closer to 3.5, and the exact number varies by language [5].
 
 Tokens matter because:
 
-1. **The model has a context window** — a maximum number of tokens it can see at once. For Claude Opus 4.7 it is one million, which is enormous, but it can still be exhausted by stuffing entire codebases into the prompt. The window covers everything: system prompt, full conversation history, current message, and the model's reply.
+1. **The model has a context window** — a maximum number of tokens it can see at once. For Claude Opus 5.6 it is one million, which is enormous, but it can still be exhausted by stuffing entire codebases into the prompt. The window covers everything: system prompt, full conversation history, current message, and the model's reply.
 
 2. **Tokens cost money.** Input tokens (the ones sent) are cheaper than output tokens (the ones the model generates). Pricing changes all the time, so check the provider's site. The relevant point for now is that long conversations cost more than short ones, and the cost grows roughly linearly with conversation length on each turn. Chapter 15 revisits this with history compression.
 
-3. **`max_tokens` is a cap on the reply.** A response that hits the cap will be cut off mid-sentence.
+3. **`max_tokens` is a cap on the reply.** A response that hits the cap will be cut off mid-sentence. Newer models may reason privately before they answer, and those tokens count toward the cap too, which is why the script sets it far above the length of the reply.
 
 The SDK can count tokens ahead of time:
 
 ```python
 client.messages.count_tokens(
-    model="claude-opus-4-6",
+    model="claude-opus-5-6",
     messages=[{"role": "user", "content": "Say hello in five words."}],
 ).input_tokens
-# 12
+# 16
 ```
 
 ## What is a completion?
@@ -145,14 +147,14 @@ A response has three things worth knowing about:
 
 ```python
 >>> response.content
-[TextBlock(text='Hello! Welcome, how are you?', type='text')]
+[TextBlock(citations=None, text='Hello there, wonderful to meet!', type='text')]
 >>> response.stop_reason
 'end_turn'
 >>> response.usage
-Usage(input_tokens=12, output_tokens=10, ...)
+Usage(input_tokens=16, output_tokens=15, ...)
 ```
 
-**`content`** is a list of content blocks. For a plain text reply, that list has exactly one block, which is a `TextBlock` object. When tools enter the picture (Chapter 7), the same field can hold `ToolUseBlock`s. Model's thinking will result in a `ThinkingBlock` object. So even though this chapter mostly reaches for `response.content[0].text`, that pattern should not be hardcoded into a loop yet. Chapter 7 writes it correctly the first time.
+**`content`** is a list of content blocks. For a short text reply, that list usually has one block, a `TextBlock` object. When the model reasons first, a `ThinkingBlock` comes before the text, and when tools enter the picture (Chapter 7), the same field can hold `ToolUseBlock`s. Taking `response.content[0].text` is therefore a common mistake: it works until the first block is something else. The loop in `main.py` checks each block's type and is safe in all of these cases.
 
 **`stop_reason`** explains why the model stopped generating. The most common values are:
 
@@ -172,7 +174,7 @@ Open [`nanobot/nanobot/providers/anthropic_provider.py`](https://github.com/HKUD
 Trace the following functions and map to what was implemented in the chapter:
 
 - **[`_build_kwargs()`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/providers/anthropic_provider.py#L416)** assembles the `model`, `messages`, `max_tokens`, `temperature`, and (optionally) `system`, `tools`, and `thinking` parameters from a higher-level request. This chapter hardcoded these.
-- **[`_parse_response()`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/providers/anthropic_provider.py#L485)** is the production version of `response.content[0].text`. Notice that it does not index `[0]` and rather walks the full block list, accumulates every text block, and routes `tool_use` and `thinking` blocks down separate paths. 
+- **[`_parse_response()`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/providers/anthropic_provider.py#L485)** is the production version of the loop that prints the reply. It walks the full block list in the same way, accumulates every text block, and routes `tool_use` and `thinking` blocks down separate paths. 
 - **[`_handle_error()`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/providers/anthropic_provider.py#L56)** classifies SDK exceptions into a structured response: status code, retry-after, error kind. 
 
 Notice also that the client is `AsyncAnthropic`, not `Anthropic`. Since nanobot is the agent that talks to a chat channel while running a heartbeat while streaming a response, it cannot afford to block on a single network call. The synchronous SDK is fine for the `main.py` in this chapter. The retries are off at the SDK level (`max_retries=0` in the client constructor) and centralized one layer up. If both layers retried, a transient 429 would be retried twice over (once by the SDK, once by the wrapper) and back-off windows would multiply.
@@ -181,15 +183,15 @@ Inside [`nanobot/nanobot/providers/`](https://github.com/HKUDS/nanobot/tree/28f9
 
 ## Exercises
 
-1. **Model identity.** Send the prompt `"Without searching the web, what model are you?"` to three different models — `claude-opus-4-6`, `claude-sonnet-4-6`, and `claude-haiku-4-5` — and compare the answers. Models are often unreliable narrators about themselves. This is a reminder to stay critical of the LLM as a source of truth.
+1. **Model identity.** Send the prompt `"Without searching the web, what model are you?"` to three different models — `claude-opus-5-6`, `claude-sonnet-5-6`, and `claude-haiku-5-5` — and compare the answers. Models are often unreliable narrators about themselves. This is a reminder to stay critical of the LLM as a source of truth.
 
-2. **Inspect the response object.** The script reaches for `response.content[0].text` and ignores everything else. Take the same script and ask the model `"Think briefly before answering: what is 17 * 23?"`, but add `thinking={"type": "adaptive"}` as an extra argument to `messages.create`. Then `print(response.content)` raw without indexing and inspect the `type` field on each block. The list now contains more than one block, the first concrete hint of why hardcoding `[0]` was discouraged. While doing so, print `response.stop_reason` and `response.usage` and notice that the token cost has gone up: the model is being charged for thoughts that are now readable.
+2. **Inspect the response object.** Ask the model something that takes real work, such as `"How many positive integers below 1000 are divisible by 7 but contain no digit 7?"`, and add two arguments to `messages.create`: `thinking={"type": "adaptive", "display": "summarized"}` and `output_config={"effort": "high"}`. The first asks for a readable summary of the model's reasoning and the second encourages it to reason more. Print every block in `response.content` with its `type`, then print `response.usage`. The tokens spent on thinking are billed as output even when no summary is requested.
 
-3. **Write a robust text extractor.** The trap flagged throughout — `response.content[0].text` — is one line away from being right. Write a helper `extract_text(response) -> str` that iterates `response.content`, keeps only blocks whose `type == "text"`, and joins their `text` fields. Run it against (a) a plain reply and (b) the adaptive-thinking response from Exercise 2. Then open [`_parse_response`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/providers/anthropic_provider.py#L485) in [`nanobot/nanobot/providers/anthropic_provider.py`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/providers/anthropic_provider.py) and compare. The shape will be very close.
+3. **Separate the reasoning from the answer.** Write a helper `split_reply(response) -> tuple[str, str]` that returns the joined text blocks and the joined thinking blocks. Run it against (a) a plain reply and (b) the response from Exercise 2. Then open [`_parse_response`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/providers/anthropic_provider.py#L485) in [`nanobot/nanobot/providers/anthropic_provider.py`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/providers/anthropic_provider.py) and compare. The shape will be very close.
 
 4. **Count tokens before sending.** Use `client.messages.count_tokens(...)` to compute the input-token cost of a candidate prompt before sending it. Wrap this into a small helper `cost_estimate(messages, model)` that returns approximate dollars based on a hardcoded rate. Chapter 24 comes back to this.
 
-5. **Prompt caching.** A long, repeated prefix — a system prompt, a knowledge document, a tool catalog — is paid for on every single call unless it is marked for caching. Open [`_apply_cache_control`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/providers/anthropic_provider.py#L379) in [`nanobot/nanobot/providers/anthropic_provider.py`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/providers/anthropic_provider.py) and observe how nanobot attaches `"cache_control": {"type": "ephemeral"}` to the last block of the system prompt. Reproduce that: pass a `system` parameter shaped like `[{"type": "text", "text": <a few hundred tokens of fake docs>, "cache_control": {"type": "ephemeral"}}]` and call the model twice with the same system prompt and a different user question each time. Print `response.usage` after each call. The first response will report `cache_creation_input_tokens`; the second should report `cache_read_input_tokens` instead, billed at roughly a tenth of the per-token rate. Prompt caching is one of the cheapest, highest-leverage levers in production, and Chapter 3 leans on it again when the system prompt starts growing.
+5. **Prompt caching.** A long, repeated prefix — a system prompt, a knowledge document, a tool catalog — is paid for on every single call unless it is marked for caching. Open [`_apply_cache_control`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/providers/anthropic_provider.py#L379) in [`nanobot/nanobot/providers/anthropic_provider.py`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/providers/anthropic_provider.py) and observe how nanobot attaches `"cache_control": {"type": "ephemeral"}` to the last block of the system prompt. Reproduce that: pass a `system` parameter shaped like `[{"type": "text", "text": <a few hundred tokens of fake docs>, "cache_control": {"type": "ephemeral"}}]` and call the model twice with the same system prompt and a different user question each time. Print `response.usage` after each call. The first response will report `cache_creation_input_tokens`; the second should report `cache_read_input_tokens` instead, billed at a twentieth of the normal rate on Claude Opus 5.6. Prompt caching is one of the cheapest, highest-leverage levers in production, and Chapter 3 leans on it again when the system prompt starts growing.
 
 ## References
 

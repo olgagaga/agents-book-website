@@ -141,24 +141,26 @@ chat — Ctrl-D or empty line to exit
 
 you: what is the current UTC time?
 
-assistant: The current UTC time is **2026-05-13T15:40:22Z** (May 13, 2026, 3:40 PM UTC).
+assistant: It's 14:34:15 UTC on December 26, 2026.
 
 you: how long has it been since I asked?
 
-assistant: About **41 seconds** since your previous question (15:40:22 → 15:41:03 UTC).
+assistant: About 38 seconds. That's measured from my first
+clock check at 14:34:15 UTC to the one I just made at 14:34:54. I can't see
+when your message was actually sent, so the true figure may be slightly longer.
 
 you: ^D
 ```
 
-The second turn does two interesting things at once. It cites the earlier timestamp verbatim — the actual ISO string the `now` tool produced two messages ago, not a paraphrase. And it issues a fresh `now` call to find the current time. Both depend on the scratchpad being intact across the turn boundary: without it, the model would have neither the prior timestamp nor any reason to think `now` is a tool it has used successfully before.
+The second turn does two interesting things at once. It measures from the earlier timestamp, the value the `now` tool produced two messages ago, and it knows that a clock check was where the value came from. And it issues a fresh `now` call to find the current time. Both depend on the scratchpad being intact across the turn boundary: without it, the model would have neither the prior timestamp nor any reason to think `now` is a tool it has used successfully before.
 
-Compare this with the Chapter 7 trace: in that loop, the second turn had no record of the earlier `now` call, so the model either invented a plausible elapsed time or issued a fresh `now` with nothing to compare it against. The continuation change is what closes that gap.
+Compare this with the Chapter 7 trace: in that loop, the second turn had no record of the earlier `now` call, so the model denied having made it. The continuation change is what closes that gap.
 
 ## The cost: context window pressure
 
 Each turn now appends one user message, one assistant message per iteration, and one tool result per tool call. A six-turn conversation with one tool call per turn lands at roughly 24 messages, plus the system prompt — call it 8,000 tokens of tail. Most of that is fine; the input budget on a current Claude or GPT model is comfortably six figures of tokens [1][2]. 
 
-A pair of pressure-relief mechanisms are out of scope for this chapter, each getting its own treatment later in the book. The first on is token-aware truncation: counting tokens instead of characters, applying budgets per-tool, dropping fields the model does not need. In addition to that, consolidation — summarizing older parts of the conversation into a shorter prose digest — is the large-scale fix, and it is what Chapter 16 builds. 
+A pair of pressure-relief mechanisms are out of scope for this chapter, each getting its own treatment later in the book. The first one is token-aware truncation: counting tokens instead of characters, applying budgets per-tool, dropping fields the model does not need. In addition to that, consolidation — summarizing older parts of the conversation into a shorter prose digest — is the large-scale fix, and it is what Chapter 15 builds. 
 
 ## Production reference
 
@@ -170,7 +172,7 @@ Open [`nanobot/nanobot/agent/runner.py`](https://github.com/HKUDS/nanobot/blob/2
 
 One production nuance is worth pulling out, since it is what makes the long-running case survivable.
 
-**Auto-compaction on idle.** [`nanobot/nanobot/agent/autocompact.py::AutoCompact`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/agent/autocompact.py#L16) watches sessions for inactivity. When a session has been idle for `session_ttl_minutes` (or when the running context is approaching the model's window), [`Consolidator.maybe_consolidate_by_tokens`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/agent/memory.py#L567) summarizes the older portion of the history with a separate model call, replaces it with a single synthetic message that captures the essentials, and persists the result. The next user turn starts from the summary plus the most recent few exchanges — the agent retains the *gist* of an hour-long conversation without paying the full token cost on every turn. Chapter 16 builds a small version of this.
+**Auto-compaction on idle.** [`nanobot/nanobot/agent/autocompact.py::AutoCompact`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/agent/autocompact.py#L16) watches sessions for inactivity. When a session has been idle for `session_ttl_minutes` (or when the running context is approaching the model's window), [`Consolidator.maybe_consolidate_by_tokens`](https://github.com/HKUDS/nanobot/blob/28f9bbff314cf90b0401b3aa220ca7a723c4f4ab/nanobot/agent/memory.py#L567) summarizes the older portion of the history with a separate model call, replaces it with a single synthetic message that captures the essentials, and persists the result. The next user turn starts from the summary plus the most recent few exchanges — the agent retains the *gist* of an hour-long conversation without paying the full token cost on every turn. Chapter 15 builds a small version of this.
 
 ## Exercises
 
